@@ -1,0 +1,19 @@
+# Dependencies / build output
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+# Generated icons (regenerated in CI from src-tauri/icons/icon.png)
+src-tauri/icons/*
+!src-tauri/icons/icon.png
+# Local data — NEVER commit Hashim's database, backups or secrets
+*.db
+*.db-wal
+*.db-shm
+*.exhibitiondb.json
+LYNXEYE-EXHIBITION-DATA-backup-*.json
+.env
+.env.*
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log

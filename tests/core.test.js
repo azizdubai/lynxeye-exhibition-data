@@ -1,0 +1,154 @@
+const assert = require("assert");
+const C = require("../src/core.js");
+let n = 0; const ok = (name, fn) => { fn(); n++; console.log("PASS", name); };
+
+ok("CSV parse with quotes/commas + header alias mapping (Exhibitor Name -> Contact Person)", () => {
+  const { headers, records } = C.parseCsv('Exhibitor Name,Company,Email,Exhibition\r\n"Ali, A.","Acme, LLC",ali@example.com,Expo One\r\nSara,Demo Co,sara@example.com,Expo One');
+  const m = C.guessMapping(headers);
+  assert.strictEqual(m["Exhibitor Name"], "contactPerson");
+  assert.strictEqual(C.mapRecord(records[0], m).contactPerson, "Ali, A.");
+});
+
+ok("CSV import APPENDS: 60 existing + 40 new = 100", () => {
+  const s = C.emptyState();
+  for (let i = 0; i < 60; i++) s.exhibitors.push({ id: C.uid(s), contactPerson: "P" + i, company: "Co" + i, email: `p${i}@example.com`, deleted: false });
+  const rows = Array.from({ length: 40 }, (_, i) => ({ contactPerson: "N" + i, company: "New" + i, email: `n${i}@example.com`, exhibitionName: "Expo One" }));
+  const rep = C.importExhibitors(s, rows, {});
+  assert.deepStrictEqual([rep.existing, rep.added, rep.total], [60, 40, 100]);
+  assert.strictEqual(s.events.length, 1); // exhibition auto-created once, FK linked
+  assert.ok(s.exhibitors[60].eventId);
+});
+
+ok("Duplicate detection: email, then contact+company; skip/merge/keep choices", () => {
+  const s = C.emptyState();
+  s.exhibitors.push({ id: C.uid(s), contactPerson: "Ali A", company: "Acme", email: "ali@example.com", phone: "", deleted: false });
+  const rows = [
+    { contactPerson: "Ali A", company: "Acme", email: "ALI@example.com", phone: "123" }, // dup by email
+    { contactPerson: "Ali A", company: "Acme", email: "other@example.com" },              // dup by name+company
+    { contactPerson: "New Person", company: "Fresh", email: "new@example.com" }];          // new
+  let rep = C.importExhibitors(s, rows, {}); // default skip dups
+  assert.deepStrictEqual([rep.added, rep.skipped, rep.duplicates.length], [1, 2, 2]);
+  rep = C.importExhibitors(s, [rows[0]], { 0: "merge" });
+  assert.strictEqual(rep.merged, 1); assert.strictEqual(s.exhibitors[0].phone, "123");
+  rep = C.importExhibitors(s, [rows[1]], { 0: "keep" });
+  assert.strictEqual(rep.added, 1);
+});
+
+ok("Mail ticks: sent/bounced/replied counts + follow-up due", () => {
+  const s = C.emptyState(); const day = 86400000, now = Date.now();
+  const x = { id: C.uid(s), contactPerson: "A", deleted: false }; s.exhibitors.push(x);
+  const mail = (kind, dir, daysAgo) => s.mailLog.push({ id: C.uid(s), exhibitorId: x.id, kind, direction: dir, at: new Date(now - daysAgo * day).toISOString() });
+  mail("sent", "out", 9);
+  let t = C.mailTicks(s, x.id, now);
+  assert.deepStrictEqual([t.sent, t.replied, t.followUpDays], [1, false, 9]); // purple due
+  mail("replied", "in", 7); // reply = communication 1
+  t = C.mailTicks(s, x.id, now);
+  assert.deepStrictEqual([t.replied, t.commCount, t.followUpDays], [true, 1, null]);
+  mail("sent", "out", 6); // reply back = 2
+  assert.strictEqual(C.mailTicks(s, x.id, now).commCount, 2);
+  mail("bounced", "in", 1);
+  assert.strictEqual(C.mailTicks(s, x.id, now).bounced, 1);
+});
+
+ok("Old .exhibitiondb.json migration: Contact Person + FK + stub event", () => {
+  const old = { nextId: 9, meta: { name: "Old DB" },
+    events: [{ id: 1, year: 2026, organizer: "Org", venue: "DWTC", exhibitionName: "Expo One", sector: "Food", status: undefined, deleted: false }],
+    exhibitors: [
+      { id: 2, exhibitorName: "Ali A", company: "Acme", email: "ali@example.com", status: "Confirmed", exhibitionName: "Expo One", deleted: false },
+      { id: 3, exhibitorName: "Sara B", company: "Demo", email: "sara@example.com", status: "Prospect", exhibitionName: "Unknown Expo", deleted: false }] };
+  assert.ok(C.isOldBackup(old));
+  const { state, report } = C.migrateOldBackup(old);
+  assert.strictEqual(state.exhibitors[0].contactPerson, "Ali A");
+  assert.strictEqual(state.exhibitors[0].eventId, state.events[0].id);
+  assert.strictEqual(report.createdEvents.length, 1);
+  assert.ok(state.exhibitors[1].eventId);
+  assert.strictEqual(state.events[0].status, "Active");
+});
+
+ok("CSV export guards formula injection + BOM", () => {
+  const csv = C.toCsv(["Contact Person"], [["=HYPERLINK(evil)"], ["Normal"]]);
+  assert.ok(csv.startsWith("\uFEFF")); assert.ok(csv.includes("'=HYPERLINK"));
+});
+
+ok("Template rendering: placeholders, spacing, unknown left visible", () => {
+  const x = { contactPerson: "Ali A", company: "Acme", email: "ali@example.com", exhibitionName: "Expo One" };
+  assert.strictEqual(C.renderTemplate("Dear {{ContactPerson}} of {{ Company }} — {{Exhibition}}", x),
+    "Dear Ali A of Acme — Expo One");
+  assert.strictEqual(C.renderTemplate("Hi {{ContactPerson}} {{Booth}}", x), "Hi Ali A {{Booth}}");
+  assert.deepStrictEqual(C.unknownPlaceholders("{{Company}} {{Booth}} {{Booth}}"), ["Booth"]);
+  assert.strictEqual(C.renderTemplate("{{Exhibition}}", x, { exhibitionName: "Real Event" }), "Real Event");
+});
+
+function mailState() {
+  const s = C.emptyState();
+  const a = { id: C.uid(s), contactPerson: "Ali A", company: "Acme", email: "ali@example.com", status: "Prospect", deleted: false };
+  const b = { id: C.uid(s), contactPerson: "Sara B", company: "Demo", email: "sara@example.com", status: "Prospect", deleted: false };
+  s.exhibitors.push(a, b);
+  s.mailLog.push({ id: C.uid(s), exhibitorId: a.id, kind: "sent", direction: "out",
+    at: new Date().toISOString(), subject: "Invitation: Expo One", messageId: "<abc123@lynxeye.ae>" });
+  return { s, a, b };
+}
+
+ok("Reply matching: In-Reply-To, References, sender+subject fallback, own mail ignored", () => {
+  const { s, a } = mailState();
+  assert.deepStrictEqual(
+    C.matchIncoming(s, { from: "Ali <ali@example.com>", subject: "Re: Invitation: Expo One",
+      messageId: "<r1@x>", inReplyTo: "<abc123@lynxeye.ae>" }),
+    { kind: "replied", exhibitorId: a.id, via: "in-reply-to" });
+  assert.strictEqual(C.matchIncoming(s, { from: "ali@example.com", subject: "anything",
+    references: "<old@x> <abc123@lynxeye.ae>" }).via, "in-reply-to");
+  assert.strictEqual(C.matchIncoming(s, { from: "ali@example.com",
+    subject: "RE: Re: Invitation: Expo One" }).via, "sender+subject");
+  assert.strictEqual(C.matchIncoming(s, { from: "Projects@Lynxeye.ae",
+    subject: "Invitation: Expo One", inReplyTo: "<abc123@lynxeye.ae>" }), null);
+  assert.strictEqual(C.matchIncoming(s, { from: "stranger@example.com", subject: "Hello" }), null);
+});
+
+ok("Bounce matching: DSN Final-Recipient, X-Failed-Recipients, original Message-ID", () => {
+  const { s, a, b } = mailState();
+  const dsn = { from: "Mail Delivery Subsystem <mailer-daemon@googlemail.com>",
+    subject: "Delivery Status Notification (Failure)", messageId: "<dsn1@google>",
+    contentType: "multipart/report; report-type=delivery-status",
+    body: "Final-Recipient: rfc822; sara@example.com\nStatus: 5.1.1\nDiagnostic-Code: smtp; 550 no such user" };
+  assert.deepStrictEqual(C.matchIncoming(s, dsn), { kind: "bounced", exhibitorId: b.id, via: "dsn-recipient" });
+  assert.strictEqual(C.matchIncoming(s, { from: "postmaster@x.example", subject: "Undeliverable",
+    headers: "X-Failed-Recipients: ali@example.com" }).exhibitorId, a.id);
+  assert.strictEqual(C.matchIncoming(s, { from: "mailer-daemon@x.example", subject: "Returned mail",
+    body: "Original message: <abc123@lynxeye.ae>" }).via, "dsn-message-id");
+  /* Duplicate sync: same incoming Message-ID already recorded -> ignored. */
+  s.mailLog.push({ id: C.uid(s), exhibitorId: b.id, kind: "bounced", direction: "in",
+    at: new Date().toISOString(), messageId: "<dsn1@google>" });
+  assert.strictEqual(C.matchIncoming(s, dsn), null);
+});
+
+ok("Bulk selection: filters, no/bad/duplicate emails skipped and reported", () => {
+  const s = C.emptyState();
+  const mk = (cp, email, status, eventId) => { const x = { id: C.uid(s), contactPerson: cp, company: cp + " Co",
+    email, status: status || "Prospect", eventId: eventId || 1, deleted: false }; s.exhibitors.push(x); return x; };
+  mk("A", "a@example.com"); mk("B", ""); mk("C", "not-an-email"); mk("D", "A@example.com");
+  mk("E", "e@example.com", "Confirmed"); mk("F", "f@example.com", "Prospect", 2);
+  let r = C.selectRecipients(s, {});
+  assert.deepStrictEqual([r.recipients.length, r.skippedNoEmail.length, r.skippedBadEmail.length,
+    r.skippedDuplicateEmail.length], [3, 1, 1, 1]);
+  r = C.selectRecipients(s, { status: "Confirmed" });
+  assert.deepStrictEqual(r.recipients.map(x => x.contactPerson), ["E"]);
+  r = C.selectRecipients(s, { eventId: 2 });
+  assert.deepStrictEqual(r.recipients.map(x => x.contactPerson), ["F"]);
+  r = C.selectRecipients(s, { selectedIds: [s.exhibitors[0].id] });
+  assert.strictEqual(r.recipients.length, 1);
+});
+
+ok("Merge mail entries: dedupe by Message-ID, ids assigned, Prospect -> Contacted", () => {
+  const { s, a } = mailState();
+  const entries = [
+    { exhibitorId: a.id, kind: "sent", direction: "out", at: new Date().toISOString(),
+      subject: "Again", messageId: "<def456@lynxeye.ae>", source: "smtp" },
+    { exhibitorId: a.id, kind: "sent", direction: "out", at: new Date().toISOString(),
+      subject: "Again", messageId: "<def456@lynxeye.ae>", source: "smtp" }];
+  const r = C.mergeMailEntries(s, entries);
+  assert.strictEqual(r.added, 1); assert.ok(r.entries[0].id);
+  assert.strictEqual(a.status, "Contacted");
+  assert.strictEqual(C.mergeMailEntries(s, entries).added, 0); // re-sync is idempotent
+});
+
+console.log(`\nAll ${n} tests passed.`);
