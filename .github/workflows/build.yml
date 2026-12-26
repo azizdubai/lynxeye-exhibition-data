@@ -1,0 +1,63 @@
+name: Build LYNXEYE EXHIBITION DATA (Mac + Windows)
+# Builds unsigned installers: macOS universal .dmg (+ .app zipped) and
+# Windows .exe (NSIS) / .msi. Run manually (Actions tab) or push a v* tag.
+# No secrets needed for unsigned builds. See PUSH-TO-GITHUB.md.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            args: "--target universal-apple-darwin"
+          - os: windows-latest
+            args: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: "src-tauri -> target" }
+      - name: Run JS tests (CSV append, duplicates, ticks, mail matching)
+        run: npm test
+      - name: Install frontend deps (Tauri CLI)
+        run: npm install --no-audit --no-fund
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Generate source icon PNG (1024x1024, stdlib only; binary not in repo)
+        run: python scripts/make_icon.py
+      - name: Generate platform icons from source PNG
+        run: npx tauri icon src-tauri/icons/icon.png
+      - name: Build app
+        run: npx tauri build ${{ matrix.args }}
+      - name: Zip the .app bundle (macOS only; upload-artifact handles dirs poorly)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          cd src-tauri/target/universal-apple-darwin/release/bundle/macos
+          zip -r "LYNXEYE-EXHIBITION-DATA-macos-app.zip" "LYNXEYE EXHIBITION DATA.app"
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: lynxeye-${{ matrix.os }}
+          path: |
+            src-tauri/target/**/release/bundle/**/*.dmg
+            src-tauri/target/**/release/bundle/**/*.zip
+            src-tauri/target/**/release/bundle/**/*.exe
+            src-tauri/target/**/release/bundle/**/*.msi
+          if-no-files-found: error
+# NOTE: builds are UNSIGNED. macOS: right-click > Open (once).
+# Windows: SmartScreen > More info > Run anyway.
+# For distribution, add Apple Developer ID signing+notarization and a
+# Windows code-signing certificate as repo secrets (tauri-action supports both).
