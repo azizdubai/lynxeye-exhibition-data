@@ -491,8 +491,12 @@ fn header_value(headers: &str, name: &str) -> String {
     }
     String::new()
 }
-fn cow_str(v: &Option<std::borrow::Cow<[u8]>>) -> String {
-    v.as_ref().map(|b| String::from_utf8_lossy(b).to_string()).unwrap_or_default()
+/// imap 2.4.1 mixes field types: Address mailbox/host and Envelope
+/// subject/message_id/in_reply_to/date are Option<&[u8]>, while other
+/// fields may be Option<Cow<[u8]>>. Generic over AsRef<[u8]> accepts both
+/// (&[u8] and Cow<[u8]> both implement AsRef<[u8]>).
+fn cow_str<T: AsRef<[u8]>>(v: &Option<T>) -> String {
+    v.as_ref().map(|b| String::from_utf8_lossy(b.as_ref()).to_string()).unwrap_or_default()
 }
 /// Minimal RFC 2047 encoded-word decoding for subjects (B and Q, UTF-8).
 fn decode_mime_words(s: &str) -> String {
