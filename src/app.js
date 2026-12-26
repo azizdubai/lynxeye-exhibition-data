@@ -326,6 +326,19 @@ function render(){
 }
 function modal(html){const m=document.createElement("div");m.className="modal";m.innerHTML=`<div class="sheet">${html}</div>`;
   m.addEventListener("click",e=>{if(e.target===m)m.remove();});document.body.appendChild(m);return m;}
+/* Native window.confirm() does not show in Tauri WKWebView/WebView2 without the
+   dialog plugin (it silently returns false), so use an in-app modal instead. */
+function customConfirm(message){return new Promise(resolve=>{
+  const m=modal(`<h2>Please confirm</h2><p>${esc(message)}</p>
+    <div class="rowbtns"><button class="btn ghost" data-no>Cancel</button><button class="btn gold" data-yes>OK</button></div>`);
+  let done=false;
+  const onKey=e=>{if(e.key==="Escape"){e.preventDefault();finish(false);}};
+  const finish=v=>{if(done)return;done=true;document.removeEventListener("keydown",onKey,true);m.remove();resolve(v);};
+  document.addEventListener("keydown",onKey,true);
+  m.addEventListener("click",e=>{if(e.target===m)finish(false);});
+  m.querySelector("[data-no]").onclick=()=>finish(false);
+  m.querySelector("[data-yes]").onclick=()=>finish(true);
+  m.querySelector("[data-yes]").focus();});}
 const field=(label,name,val,type)=>`<label>${label}<input name="${name}" type="${type||"text"}" value="${esc(val||"")}"></label>`;
 function eventForm(e){
   e=e||{status:"Draft",year:new Date().getFullYear()};
@@ -433,11 +446,11 @@ function bind(){
   const rf=document.getElementById("restoreFile");if(rf)rf.onchange=async()=>{const f=rf.files[0];if(!f)return;
     let obj;try{obj=JSON.parse(await f.text());}catch(e){return toast("That file is not valid JSON backup.");}
     if(C.isOldBackup(obj)){const {state:s,report}=C.migrateOldBackup(obj);
-      if(confirm(`Migrate old backup? ${report.events} events, ${report.exhibitors} exhibitors`+
+      if(await customConfirm(`Migrate old backup? ${report.events} events, ${report.exhibitors} exhibitors`+
         (report.createdEvents.length?`, ${report.createdEvents.length} exhibition(s) created for unmatched names`:"")+
         `. This replaces current data.`)){state=s;save();view="dashboard";render();toast("Migration complete ✓");}}
     else if(obj&&Array.isArray(obj.events)&&Array.isArray(obj.exhibitors)){
-      if(confirm("Restore this backup? It replaces current data.")){state=Object.assign(C.emptyState(),obj);save();view="dashboard";render();toast("Restored ✓");}}
+      if(await customConfirm("Restore this backup? It replaces current data.")){state=Object.assign(C.emptyState(),obj);save();view="dashboard";render();toast("Restored ✓");}}
     else toast("Unrecognized backup format.");};
   document.querySelectorAll("[data-sel]").forEach(cb=>cb.onchange=()=>{
     const id=Number(cb.dataset.sel);cb.checked?selectedIds.add(id):selectedIds.delete(id);render();});
@@ -464,11 +477,11 @@ function bind(){
     const id=Number(b.dataset.id),act=b.dataset.act;
     if(act==="add-event")eventForm();
     else if(act==="edit-event")eventForm(state.events.find(e=>e.id===id));
-    else if(act==="del-event"){const e=state.events.find(v=>v.id===id);if(confirm("Delete "+e.exhibitionName+"?")){e.deleted=true;save();render();}}
+    else if(act==="del-event"){const e=state.events.find(v=>v.id===id);if(await customConfirm("Delete "+e.exhibitionName+"?")){e.deleted=true;save();render();}}
     else if(act==="view-exhibitors"){eventFilter=String(id);view="exhibitors";render();}
     else if(act==="add-exhibitor")exhibitorForm();
     else if(act==="edit-exhibitor")exhibitorForm(state.exhibitors.find(x=>x.id===id));
-    else if(act==="del-exhibitor"){const x=state.exhibitors.find(v=>v.id===id);if(confirm("Delete "+x.contactPerson+"?")){x.deleted=true;save();render();}}
+    else if(act==="del-exhibitor"){const x=state.exhibitors.find(v=>v.id===id);if(await customConfirm("Delete "+x.contactPerson+"?")){x.deleted=true;save();render();}}
     else if(act==="mail-menu")mailMenu(state.exhibitors.find(x=>x.id===id));
     else if(act==="goto-import"){view="exhibitors";render();toast("Use “Import CSV (adds)” above the exhibitors list.");}
     else if(act==="export-exhibitors"){const rows=activeExhibitors().map(x=>[x.contactPerson,x.designation,x.company,x.category,x.city,x.country,x.phone,x.email,x.status,eventName(x.eventId)||x.exhibitionName,x.tags]);
@@ -480,8 +493,8 @@ function bind(){
       modal(`<h2>Duplicate scan</h2>${found.length?found.map(([x,d])=>`<div class="warn"><b>${esc(x.contactPerson)}</b> (${esc(x.company)}, ${esc(x.email)}) ↔ <b>${esc(d.match.contactPerson)}</b> (${esc(d.match.company)}) — ${esc(d.reason)}
         <button class="btn sm danger" data-remove="${x.id}">Remove first</button></div>`).join(""):"<p>No duplicates found. 🎉</p>"}
         <div class="rowbtns"><button class="btn ghost" onclick="this.closest('.modal').remove()">Close</button></div>`)
-        .querySelectorAll("[data-remove]").forEach(btn=>btn.onclick=()=>{const x=state.exhibitors.find(v=>v.id===Number(btn.dataset.remove));
-          if(confirm("Remove duplicate "+x.contactPerson+"?")){x.deleted=true;save();btn.closest(".warn").remove();render();}});}
+        .querySelectorAll("[data-remove]").forEach(btn=>btn.onclick=async()=>{const x=state.exhibitors.find(v=>v.id===Number(btn.dataset.remove));
+          if(await customConfirm("Remove duplicate "+x.contactPerson+"?")){x.deleted=true;save();btn.closest(".warn").remove();render();}});}
     else if(act==="backup"){download("LYNXEYE-EXHIBITION-DATA-backup-"+new Date().toISOString().slice(0,10)+".json",JSON.stringify(state,null,2),"application/json");toast("Backup downloaded.");}
     else if(act==="save-settings"){state.settings.followUpDays=Math.max(1,Number(document.getElementById("followDays").value)||5);save();toast("Saved.");}
     else if(act==="goto-mail"){mailExcluded=new Set();view="mail";render();}
@@ -491,7 +504,7 @@ function bind(){
     else if(act==="add-template")templateForm();
     else if(act==="edit-template")templateForm(state.templates.find(t=>t.id===id));
     else if(act==="del-template"){const t=state.templates.find(v=>v.id===id);
-      if(confirm("Delete template "+t.name+"?")){state.templates=state.templates.filter(v=>v.id!==id);save();render();}}
+      if(await customConfirm("Delete template "+t.name+"?")){state.templates=state.templates.filter(v=>v.id!==id);save();render();}}
     else if(act==="use-template"){const t=state.templates.find(v=>v.id===id);
       composeTemplateId=id;composeSubject=t.subject;composeBody=t.body;render();
       toast("Template loaded: "+t.name+" — check the preview, then Send.");}
@@ -524,7 +537,7 @@ function bind(){
     else if(act==="clear-credentials"){
       const email=document.getElementById("mailEmail").value.trim();
       if(DEMO())return toast("DEMO: nothing stored in this preview.");
-      if(!confirm("Remove the saved App Password for "+email+" from this computer?"))return;
+      if(!await customConfirm("Remove the saved App Password for "+email+" from this computer?"))return;
       try{await invoke("mail_clear_credentials",{email});credStatusText="";render();
         toast("Saved App Password removed.");}catch(e){toast("Could not remove: "+e);}}
   });
