@@ -42,3 +42,13 @@ th{color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.05em
 .hist{border-bottom:1px solid var(--line);padding:8px 0}
 details{margin:10px 0}summary{cursor:pointer}
 button:disabled{opacity:.5;cursor:not-allowed}
+
+.combo{position:relative;display:inline-block;min-width:250px;vertical-align:middle}
+.form .combo{width:100%}
+.combo-input{width:100%;padding-right:32px}
+.combo-clear{position:absolute;right:5px;top:50%;transform:translateY(-50%);background:none;border:0;color:var(--mut);font-size:13px;padding:4px 6px}
+.combo-clear:hover{color:var(--ink)}
+.combo-list{position:absolute;z-index:60;top:calc(100% + 4px);left:0;right:0;max-height:290px;overflow:auto;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 14px 34px rgba(10,20,40,.18);padding:4px}
+.combo-item{display:block;padding:8px 10px;border-radius:7px;cursor:pointer;font-size:14px;color:var(--ink)}
+.combo-item small{display:block;color:var(--mut);font-size:12px}
+.combo-item:hover,.combo-item.active{background:#eef4ff}

@@ -174,6 +174,11 @@ function selectRecipients(state,opts){
   });
   return {filtered,recipients,skippedNoEmail,skippedBadEmail,skippedDuplicateEmail};
 }
+/* Exhibitions A-Z (case-insensitive) for dropdowns/lists; copy, no mutation. */
+function sortEvents(events){
+  return [...(events||[])].sort((a,b)=>
+    String(a.exhibitionName||"").localeCompare(String(b.exhibitionName||""),undefined,{sensitivity:"base"})||((a.id||0)-(b.id||0)));
+}
 function extractEmail(s){const m=String(s||"").match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);return m?m[0].toLowerCase():"";}
 function normalizeMessageId(s){return str(s).replace(/^<|>$/g,"").trim().toLowerCase();}
 function normalizeSubject(s){
@@ -181,21 +186,55 @@ function normalizeSubject(s){
   for(let i=0;i<5;i++){const u=t.replace(/^(re|fwd?|aw|wg)\s*(\[\d+\])?\s*:\s*/i,"");if(u===t)break;t=u;}
   return norm(t);
 }
+/* Temporary delivery-delay notice (NOT a bounce): mail may still arrive.
+   Clear delay markers only, and never when a permanent failure is stated. */
+function isDelayNotice(msg){
+  const subj=norm(msg.subject),all=(String(msg.headers||"")+"\n"+String(msg.body||"")).toLowerCase();
+  if(/failed permanently|permanent failure|action:\s*failed|status:\s*5\./.test(all))return false;
+  if(subj.includes("(delay)")||subj.includes("delivery status notification (delay)")||/\bdelayed\b/.test(subj))return true;
+  if(/delivery to the following recipients? has been delayed|will keep trying|action:\s*delayed/.test(all))return true;
+  if(all.includes("temporary failure")&&/status:\s*4\./.test(all))return true;
+  return false;
+}
 function isBounceMessage(msg){
+  if(isDelayNotice(msg))return false; /* delayed != bounced */
   const from=extractEmail(msg.from),subj=norm(msg.subject),ct=norm(msg.contentType);
   if(/^(mailer-daemon|postmaster|mail-daemon)@/.test(from))return true;
   if(ct.includes("multipart/report")&&ct.includes("delivery-status"))return true;
   if(/delivery (status notification|has failed|failure)|undeliverable|mail delivery (failed|subsystem)|returned mail|failure notice/.test(subj))return true;
   const body=String(msg.body||"");
+  if(/this message was created automatically by mail delivery software/i.test(body)&&
+     /could not be delivered to one or more of its recipients/i.test(body))return true;
+  if(/the following address\(es\) failed:|delivery to the following recipients? failed|delivery has failed to these recipients/i.test(body))return true;
   return /Final-Recipient\s*:/i.test(body)&&/(Diagnostic-Code|Status\s*:\s*[45]\.)/i.test(body);
 }
-/* Recipient whose delivery failed, from DSN headers/body. */
+/* Recipient whose delivery failed, from DSN headers/body.
+   Covers Google DSN, postmaster/Exchange "Undeliverable" and Exim/cPanel
+   "Mail delivery failed" formats. Unmatched => "" (matches nobody). */
 function bounceRecipient(msg,knownEmails){
   const head=String(msg.headers||"")+"\n"+String(msg.body||"");
   const patterns=[/X-Failed-Recipients\s*:\s*([^\r\n]+)/i,/Final-Recipient\s*:\s*[^;\r\n]*;\s*([^\r\n]+)/i,
-    /Original-Recipient\s*:\s*[^;\r\n]*;\s*([^\r\n]+)/i,/failed permanently:\s*([^\r\n]+)/i];
+    /Original-Recipient\s*:\s*[^;\r\n]*;\s*([^\r\n]+)/i,
+    /* Postmaster/Exchange: recipient on the lines after the failure header. */
+    /delivery to the following recipients? failed(?: permanently)?:([\s\S]{0,300})/i,
+    /delivery has failed to these recipients or groups:([\s\S]{0,300})/i,
+    /the following recipient\(s\) cannot be reached:([\s\S]{0,300})/i,
+    /your message (?:wasn't|was not|couldn't|could not) be delivered to\s+<?([^\s<>]+@[^\s<>]+)/i,
+    /failed permanently:\s*([\s\S]{0,200})/i,
+    /* Exim/cPanel: failed addresses listed, then SMTP error detail. */
+    /the following address\(es\) failed:([\s\S]{0,300})/i,
+    /could not be delivered to one or more of its recipients\.?([\s\S]{0,400})/i,
+    /* "<email>: host mx.example said: 550 ..." / recipient rejected forms. */
+    /<?([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})>?\s*:\s*host\b[^\r\n]*said:\s*5\d\d/i,
+    /<?([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})>?\s*:\s*recipient address rejected/i,
+    /recipient address rejected[^\r\n]*?([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/i];
   for(const p of patterns){const m=head.match(p);if(m){const e=extractEmail(m[1]);if(e)return e;}}
-  if(knownEmails){const lower=head.toLowerCase();
+  /* Original-message headers quoted after a marker: take their To:. */
+  const marker=head.search(/original message|-----original message-----|reporting-mta/i);
+  if(marker>=0){const m=head.slice(marker).match(/\bTo:\s*([^\r\n]+)/i);
+    if(m){const e=extractEmail(m[1]);if(e)return e;}}
+  /* Last resort: a known exhibitor address anywhere in subject/headers/body. */
+  if(knownEmails){const lower=(String(msg.subject||"")+"\n"+head).toLowerCase();
     for(const e of knownEmails){if(e&&lower.includes(e))return e;}}
   return "";
 }
@@ -283,8 +322,8 @@ function isOldBackup(o){return !!(o&&Array.isArray(o.events)&&Array.isArray(o.ex
 const api={EXHIBITOR_STATUSES,EVENT_STATUSES,EXHIBITOR_FIELDS,DEFAULT_MAIL_EMAIL,TEMPLATE_PLACEHOLDERS,
  norm,str,emptyState,ensureSettings,cleanupBadMailEntries,uid,parseCsv,toCsv,guessMapping,mapRecord,
  findDuplicate,importExhibitors,ensureEventByName,mailTicks,migrateOldBackup,isOldBackup,
- renderTemplate,unknownPlaceholders,isValidEmail,selectRecipients,extractEmail,normalizeMessageId,
- normalizeSubject,isBounceMessage,bounceRecipient,matchIncoming,mergeMailEntries};
+ sortEvents,renderTemplate,unknownPlaceholders,isValidEmail,selectRecipients,extractEmail,normalizeMessageId,
+ normalizeSubject,isDelayNotice,isBounceMessage,bounceRecipient,matchIncoming,mergeMailEntries};
 if(typeof module!=="undefined"&&module.exports)module.exports=api;
 global.LynxCore=api;
 })(typeof window!=="undefined"?window:globalThis);

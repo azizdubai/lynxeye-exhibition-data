@@ -387,7 +387,23 @@ struct Incoming {
     in_reply_to: String, references: String, content_type: String,
     headers: String, body: String, date_iso: String,
 }
+/// Temporary delivery-delay notice (NOT a bounce) — mirror of core.js.
+/// Clear delay markers only, never when a permanent failure is stated.
+fn is_delay_notice(m: &Incoming) -> bool {
+    let subj = m.subject.to_lowercase();
+    let all = format!("{}\n{}", m.headers, m.body).to_lowercase();
+    if ["failed permanently", "permanent failure", "action: failed", "action:failed",
+        "status: 5.", "status:5."].iter().any(|p| all.contains(p)) { return false; }
+    if subj.contains("(delay)") || subj.contains("delivery status notification (delay)")
+        || subj.contains("delayed") { return true; }
+    if ["delivery to the following recipient has been delayed",
+        "delivery to the following recipients has been delayed",
+        "will keep trying", "action: delayed", "action:delayed"]
+        .iter().any(|p| all.contains(p)) { return true; }
+    all.contains("temporary failure") && (all.contains("status: 4.") || all.contains("status:4."))
+}
 fn is_bounce(m: &Incoming) -> bool {
+    if is_delay_notice(m) { return false; } // delayed != bounced
     let from = extract_email(&m.from);
     let subj = m.subject.to_lowercase();
     let ct = m.content_type.to_lowercase();
@@ -398,11 +414,45 @@ fn is_bounce(m: &Incoming) -> bool {
         "undeliverable", "mail delivery failed", "mail delivery subsystem",
         "returned mail", "failure notice"].iter().any(|p| subj.contains(p)) { return true; }
     let body = m.body.to_lowercase();
-    body.contains("final-recipient:") && (body.contains("diagnostic-code") || body.contains("status: 5.") || body.contains("status: 4."))
+    if body.contains("this message was created automatically by mail delivery software")
+        && body.contains("could not be delivered to one or more of its recipients") { return true; }
+    if ["the following address(es) failed:", "delivery to the following recipient failed",
+        "delivery to the following recipients failed",
+        "delivery has failed to these recipients"].iter().any(|p| body.contains(p)) { return true; }
+    body.contains("final-recipient:")
+        && (body.contains("diagnostic-code") || body.contains("status: 5.") || body.contains("status: 4."))
+}
+/// First email in the `window` chars following `marker` in lowercased text.
+fn email_after(lower: &str, marker: &str, window: usize) -> String {
+    if let Some(pos) = lower.find(marker) {
+        let rest: String = lower[pos + marker.len()..].chars().take(window).collect();
+        return extract_email(&rest);
+    }
+    String::new()
+}
+/// Last email in the `window` chars before `marker` in lowercased text
+/// (for "<email>: host ... said: 550" style lines).
+fn email_before(lower: &str, marker: &str, window: usize) -> String {
+    if let Some(pos) = lower.find(marker) {
+        let start = lower[..pos].char_indices().rev().nth(window).map(|(i, _)| i).unwrap_or(0);
+        let mut last = String::new();
+        for token in lower[start..pos].split(|c: char| c.is_whitespace()
+            || matches!(c, '<' | '>' | '"' | ',' | ';' | '(' | ')')) {
+            let t = token.trim().trim_matches(|c| c == '.' || c == ':');
+            if t.contains('@') && t.rsplit('@').next().map(|d| d.contains('.')).unwrap_or(false) {
+                last = t.to_string();
+            }
+        }
+        return last;
+    }
+    String::new()
 }
 fn bounce_recipient(m: &Incoming, known: &[String]) -> String {
     let hay = format!("{}\n{}", m.headers, m.body);
+    let lower = hay.to_lowercase();
+    // Header-style DSN fields, value on the same line.
     for line in hay.lines() {
+        let line = line.trim_start();
         let low = line.to_lowercase();
         for key in ["x-failed-recipients:", "final-recipient:", "original-recipient:"] {
             if low.starts_with(key) {
@@ -410,13 +460,49 @@ fn bounce_recipient(m: &Incoming, known: &[String]) -> String {
                 if !e.is_empty() { return e; }
             }
         }
-        if low.contains("failed permanently:") {
-            let e = extract_email(line);
-            if !e.is_empty() { return e; }
+    }
+    // Postmaster/Exchange + Exim/cPanel: recipient after the failure header.
+    for marker in ["delivery to the following recipients failed permanently:",
+        "delivery to the following recipient failed permanently:",
+        "delivery to the following recipients failed:",
+        "delivery to the following recipient failed:",
+        "delivery has failed to these recipients or groups:",
+        "the following recipient(s) cannot be reached:",
+        "the following address(es) failed:",
+        "failed permanently:",
+        "could not be delivered to one or more of its recipients"] {
+        let e = email_after(&lower, marker, 400);
+        if !e.is_empty() { return e; }
+    }
+    for marker in ["your message wasn't delivered to", "your message was not delivered to",
+        "your message couldn't be delivered to", "your message could not be delivered to"] {
+        let e = email_after(&lower, marker, 120);
+        if !e.is_empty() { return e; }
+    }
+    // "<email>: host mx.example said: 550" / "<email>: Recipient address rejected".
+    for marker in [": host ", ": recipient address rejected"] {
+        let e = email_before(&lower, marker, 160);
+        if !e.is_empty() { return e; }
+    }
+    let e = email_after(&lower, "recipient address rejected", 200);
+    if !e.is_empty() { return e; }
+    // Original-message headers quoted after a marker: take their To:.
+    for marker in ["original message", "-----original message-----", "reporting-mta"] {
+        if let Some(pos) = lower.find(marker) {
+            let rest = &lower[pos..];
+            for line in rest.lines() {
+                let l = line.trim_start();
+                if l.starts_with("to:") {
+                    let e = extract_email(&l[3..]);
+                    if !e.is_empty() { return e; }
+                    break;
+                }
+            }
         }
     }
-    let lower = hay.to_lowercase();
-    for e in known { if !e.is_empty() && lower.contains(e.as_str()) { return e.clone(); } }
+    // Last resort: known exhibitor address anywhere in subject/headers/body.
+    let all = format!("{}\n{}", m.subject, lower).to_lowercase();
+    for e in known { if !e.is_empty() && all.contains(e.as_str()) { return e.clone(); } }
     String::new()
 }
 /// Returns (kind, exhibitor_id, via) — mirror of core.js matchIncoming.

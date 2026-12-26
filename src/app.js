@@ -67,6 +67,63 @@ function download(name,text,type){const a=document.createElement("a");a.href=URL
 const activeEvents=()=>state.events.filter(e=>!e.deleted);
 const activeExhibitors=()=>state.exhibitors.filter(x=>!x.deleted);
 const eventName=id=>{const e=state.events.find(v=>v.id===id);return e?e.exhibitionName:"";};
+const sortedEvents=()=>C.sortEvents(activeEvents());
+/* Searchable exhibition combobox: type to filter A-Z list, click/Enter to pick.
+   Stores the event id in input.dataset.value (and #<id>Value hidden input if
+   present, for forms). Empty value = All exhibitions / none. */
+function eventPicker(id,selectedId,emptyLabel){
+  const sel=activeEvents().find(e=>String(e.id)===String(selectedId));
+  return `<span class="combo"><input id="${id}" class="combo-input" type="text" role="combobox"
+    aria-expanded="false" aria-controls="${id}List" aria-autocomplete="list" autocomplete="off"
+    placeholder="${esc(emptyLabel)} — type to search…" value="${esc(sel?sel.exhibitionName:"")}"
+    data-value="${sel?sel.id:""}" data-empty="${esc(emptyLabel)}">
+    <button type="button" class="combo-clear" data-combo-clear="${id}" title="Clear selection" aria-label="Clear exhibition selection">✕</button>
+    <span class="combo-list" id="${id}List" role="listbox" hidden></span></span>`;
+}
+function bindEventPicker(id,onPick){
+  const input=document.getElementById(id);if(!input)return;
+  const list=document.getElementById(id+"List"),hidden=document.getElementById(id+"Value");
+  const emptyLabel=input.dataset.empty||"All exhibitions";
+  let items=[],active=-1;
+  const selectedName=()=>{const e=activeEvents().find(v=>String(v.id)===String(input.dataset.value));return e?e.exhibitionName:"";};
+  function renderList(){
+    const q=input.value.trim().toLowerCase();
+    const showAll=!q||q===selectedName().toLowerCase();
+    const evs=sortedEvents().filter(e=>showAll||e.exhibitionName.toLowerCase().includes(q));
+    items=(showAll?[{id:"",name:emptyLabel,detail:""}]:[])
+      .concat(evs.map(e=>({id:String(e.id),name:e.exhibitionName,
+        detail:[e.year,e.city,e.country].filter(Boolean).join(" · ")})));
+    if(active>=items.length)active=items.length-1;
+    list.innerHTML=items.map((it,i)=>`<span class="combo-item${i===active?" active":""}" role="option"
+      id="${id}Opt${i}" aria-selected="${String(it.id)===String(input.dataset.value)}" data-i="${i}">
+      ${esc(it.name)}${it.detail?`<small>${esc(it.detail)}</small>`:""}</span>`).join("")
+      ||`<span class="combo-item mut">No exhibition matches “${esc(input.value.trim())}”</span>`;
+    list.querySelectorAll(".combo-item[data-i]").forEach(el=>{
+      el.onmousedown=ev=>{ev.preventDefault();pick(items[Number(el.dataset.i)]);};});
+  }
+  function open(){renderList();list.hidden=false;input.setAttribute("aria-expanded","true");}
+  function close(restore){list.hidden=true;input.setAttribute("aria-expanded","false");active=-1;
+    if(restore)input.value=selectedName();}
+  function pick(it){if(!it)return;input.dataset.value=it.id;input.value=it.id?it.name:"";
+    if(hidden)hidden.value=it.id;close(false);if(onPick)onPick(it.id);}
+  input.onfocus=()=>{input.select();open();};
+  input.oninput=()=>{active=-1;open();};
+  input.onblur=()=>setTimeout(()=>close(true),150);
+  input.onkeydown=ev=>{
+    if(ev.key==="ArrowDown"||ev.key==="ArrowUp"){ev.preventDefault();if(list.hidden)open();
+      active=Math.min(items.length-1,Math.max(0,active+(ev.key==="ArrowDown"?1:-1)));renderList();
+      const el=document.getElementById(id+"Opt"+active);if(el)el.scrollIntoView({block:"nearest"});}
+    else if(ev.key==="Enter"){ev.preventDefault();
+      if(active>=0&&items[active])pick(items[active]);
+      else{const q=input.value.trim().toLowerCase();
+        const exact=items.find(it=>it.id&&it.name.toLowerCase()===q);
+        if(exact)pick(exact);else if(items.length===1)pick(items[0]);
+        else if(!q)pick({id:"",name:emptyLabel});}}
+    else if(ev.key==="Escape"){close(true);input.blur();}
+  };
+  const clear=document.querySelector(`[data-combo-clear="${id}"]`);
+  if(clear)clear.onmousedown=ev=>{ev.preventDefault();pick({id:"",name:emptyLabel});input.focus();};
+}
 
 function ticksHtml(x){
   const t=C.mailTicks(state,x.id);
@@ -82,7 +139,7 @@ function dashboard(){
   const ev=activeEvents(),ex=activeExhibitors();
   const ticks=ex.map(x=>({x,t:C.mailTicks(state,x.id)}));
   const follow=ticks.filter(o=>o.t.followUpDays!=null),bounced=ticks.filter(o=>o.t.bounced>0),replied=ticks.filter(o=>o.t.replied);
-  const approved=ev.filter(e=>e.status==="Approved");
+  const approved=C.sortEvents(ev.filter(e=>e.status==="Approved"));
   const dupes=[];ex.forEach(x=>{const d=C.findDuplicate(state,x,x.id);if(d&&x.id<d.match.id)dupes.push(x);});
   const attn=[].concat(
     follow.map(o=>`◷ Follow-up due: <b>${esc(o.x.contactPerson)}</b> (${esc(o.x.company)}) — waiting ${o.t.followUpDays} days`),
@@ -108,7 +165,7 @@ function dashboard(){
   </div>`;
 }
 function eventsView(){
-  let rows=activeEvents().filter(e=>!query||JSON.stringify(e).toLowerCase().includes(query.toLowerCase()));
+  let rows=C.sortEvents(activeEvents()).filter(e=>!query||JSON.stringify(e).toLowerCase().includes(query.toLowerCase()));
   return `<h1>Events / Projects</h1><div class="sub">Set status to <b>Approved</b> and the green Success bar appears.</div>
   <div class="toolbar"><input id="q" placeholder="Search events…" value="${esc(query)}"><button class="btn gold" data-act="add-event">+ Add event</button>
   <button class="btn ghost" data-act="export-events">Export CSV</button></div>
@@ -128,7 +185,7 @@ function exhibitorsView(){
   return `<h1>Exhibitors</h1><div class="sub">Ticks: <span style="color:var(--blue)">✓ sent</span> · <span style="color:var(--orange)">✓ bounced</span> · <span style="color:var(--green)">✓ replied + communication count</span> · <span style="color:var(--purple)">◷ follow-up due + days waiting</span></div>
   <div class="toolbar"><input id="q" placeholder="Search contact, company, email…" value="${esc(query)}">
   <select id="statusFilter"><option value="">All statuses</option>${C.EXHIBITOR_STATUSES.map(s=>`<option ${s===statusFilter?"selected":""}>${s}</option>`).join("")}</select>
-  <select id="eventFilter"><option value="">All exhibitions</option>${activeEvents().map(e=>`<option value="${e.id}" ${String(e.id)===String(eventFilter)?"selected":""}>${esc(e.exhibitionName)}</option>`).join("")}</select>
+  ${eventPicker("eventFilter",eventFilter,"All exhibitions")}
   <button class="btn gold" data-act="add-exhibitor">+ Add exhibitor</button>
   <label class="btn ghost" style="display:inline-block">Import CSV (adds)<input type="file" id="csvFile" accept=".csv,text/csv" hidden></label>
   <button class="btn ghost" data-act="export-exhibitors">Export CSV</button>
@@ -208,7 +265,7 @@ function mailView(){
     <div class="toolbar">
       <input id="mailQ" placeholder="Filter recipients…" value="${esc(mailQ)}">
       <select id="mailStatus"><option value="">All statuses</option>${C.EXHIBITOR_STATUSES.map(s=>`<option ${s===mailStatus?"selected":""}>${s}</option>`).join("")}</select>
-      <select id="mailEvent"><option value="">All exhibitions</option>${activeEvents().map(e=>`<option value="${e.id}" ${String(e.id)===String(mailEvent)?"selected":""}>${esc(e.exhibitionName)}</option>`).join("")}</select>
+      ${eventPicker("mailEvent",mailEvent,"All exhibitions")}
       ${selectedIds.size?`<span class="pill gold">${selectedIds.size} selected in Exhibitors</span><button class="btn sm ghost" data-act="clear-selection">Clear selection</button>`:""}
     </div>
     <p><b>${recips.length} recipient(s)</b> will receive this mail${skipped?` · <span class="mut">${skipped} skipped (${sel.skippedNoEmail.length} no email, ${sel.skippedBadEmail.length} invalid email, ${sel.skippedDuplicateEmail.length} duplicate email)</span>`:""}</p>
@@ -368,12 +425,12 @@ function exhibitorForm(x){
     ${field("Company","company",x.company)}${field("Category","category",x.category)}
     ${field("Email","email",x.email,"email")}${field("Phone","phone",x.phone)}
     ${field("City","city",x.city)}${field("Country","country",x.country)}
-    <label>Exhibition<select name="eventId"><option value="">— none —</option>
-      ${activeEvents().map(e=>`<option value="${e.id}" ${String(e.id)===String(x.eventId)?"selected":""}>${esc(e.exhibitionName)}</option>`).join("")}</select></label>
+    <label>Exhibition${eventPicker("exhibitorEvent",x.eventId,"— none —")}<input type="hidden" name="eventId" id="exhibitorEventValue" value="${x.eventId||""}"></label>
     <label>Status<select name="status">${C.EXHIBITOR_STATUSES.map(s=>`<option ${s===x.status?"selected":""}>${s}</option>`).join("")}</select></label>
     ${field("Tags","tags",x.tags)}${field("Notes","notes",x.notes)}
     <div class="rowbtns full"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn gold">Save</button></div></form>`);
   m.querySelector("[data-close]").onclick=()=>m.remove();
+  bindEventPicker("exhibitorEvent");
   m.querySelector("#f").onsubmit=ev=>{ev.preventDefault();const d=Object.fromEntries(new FormData(ev.target));
     if(!d.contactPerson.trim())return toast("Contact Person is required.");
     d.eventId=d.eventId?Number(d.eventId):null;d.exhibitionName=eventName(d.eventId);
@@ -440,7 +497,7 @@ function bind(){
   document.querySelectorAll("[data-view]").forEach(b=>b.onclick=()=>{view=b.dataset.view;query="";render();});
   const q=document.getElementById("q");if(q)q.oninput=()=>{query=q.value;const p=q.selectionStart;render();const n=document.getElementById("q");n.focus();n.setSelectionRange(p,p);};
   const sf=document.getElementById("statusFilter");if(sf)sf.onchange=()=>{statusFilter=sf.value;render();};
-  const ef=document.getElementById("eventFilter");if(ef)ef.onchange=()=>{eventFilter=ef.value;render();};
+  bindEventPicker("eventFilter",v=>{eventFilter=v;render();});
   document.querySelectorAll("th[data-sort]").forEach(th=>th.onclick=()=>{const k=th.dataset.sort;if(sortKey===k)sortDir*=-1;else{sortKey=k;sortDir=1;}render();});
   const csv=document.getElementById("csvFile");if(csv)csv.onchange=async()=>{const f=csv.files[0];if(!f)return;
     const {headers,records}=C.parseCsv(await f.text());if(!records.length)return toast("No rows found in that CSV.");
@@ -461,7 +518,7 @@ function bind(){
   const mq=document.getElementById("mailQ");
   if(mq)mq.oninput=()=>{mailQ=mq.value;const p=mq.selectionStart;render();const n=document.getElementById("mailQ");n.focus();n.setSelectionRange(p,p);};
   const ms=document.getElementById("mailStatus");if(ms)ms.onchange=()=>{mailStatus=ms.value;render();};
-  const me=document.getElementById("mailEvent");if(me)me.onchange=()=>{mailEvent=me.value;render();};
+  bindEventPicker("mailEvent",v=>{mailEvent=v;render();});
   const cs=document.getElementById("composeSubject");
   if(cs)cs.oninput=()=>{composeSubject=cs.value;};
   const cb2=document.getElementById("composeBody");
@@ -488,7 +545,7 @@ function bind(){
     else if(act==="goto-import"){view="exhibitors";render();toast("Use “Import CSV (adds)” above the exhibitors list.");}
     else if(act==="export-exhibitors"){const rows=activeExhibitors().map(x=>[x.contactPerson,x.designation,x.company,x.category,x.city,x.country,x.phone,x.email,x.status,eventName(x.eventId)||x.exhibitionName,x.tags]);
       download("exhibitors.csv",C.toCsv(["Contact Person","Designation","Company","Category","City","Country","Phone","Email","Status","Exhibition","Tags"],rows),"text/csv");}
-    else if(act==="export-events"){const rows=activeEvents().map(e=>[e.exhibitionName,e.organizer,e.venue,e.sector,e.city,e.country,e.dateFrom,e.dateTo,e.status]);
+    else if(act==="export-events"){const rows=sortedEvents().map(e=>[e.exhibitionName,e.organizer,e.venue,e.sector,e.city,e.country,e.dateFrom,e.dateTo,e.status]);
       download("events.csv",C.toCsv(["Exhibition","Organizer","Venue","Sector","City","Country","Date From","Date To","Status"],rows),"text/csv");}
     else if(act==="scan-dupes"){const ex=activeExhibitors(),found=[];
       ex.forEach(x=>{const d=C.findDuplicate(state,x,x.id);if(d&&x.id<d.match.id)found.push([x,d]);});

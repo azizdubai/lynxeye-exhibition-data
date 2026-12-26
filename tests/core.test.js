@@ -193,4 +193,65 @@ ok("Cleanup removes sync bounce/reply for no-email + no-sent exhibitor; keeps ma
   assert.deepStrictEqual([t.bounced, t.replied, t.commCount], [1, false, 0]); // only manual bounce remains
 });
 
+ok("Postmaster Undeliverable + Exim delivery-failed match the right exhibitor", () => {
+  const { s, a, b } = mailState();
+  /* Exchange/postmaster: recipient in body, not subject. */
+  assert.deepStrictEqual(C.matchIncoming(s, { from: "postmaster@partner.example",
+    subject: "Undeliverable: Invitation: Expo One", messageId: "<pm1@partner.example>",
+    body: "Delivery has failed to these recipients or groups:\n\nsara@example.com\n" +
+      "The recipient's mailbox is full.\n\nDiagnostic information for administrators:\n" +
+      "Generating server: partner.example\nsara@example.com\nRemote Server returned '550 5.2.2 mailbox full'" }),
+    { kind: "bounced", exhibitorId: b.id, via: "dsn-recipient" });
+  assert.strictEqual(C.matchIncoming(s, { from: "postmaster@partner.example",
+    subject: "Undeliverable: Invitation: Expo One",
+    body: "Delivery to the following recipients failed permanently:\n\n    ali@example.com\n\nTechnical details: 550 no such user" }).exhibitorId, a.id);
+  /* Exim/cPanel mail-system notice. */
+  assert.strictEqual(C.matchIncoming(s, { from: "Mail Delivery System <Mailer-Daemon@host.example>",
+    subject: "Mail delivery failed: returning message to sender",
+    body: "This message was created automatically by mail delivery software.\n\n" +
+      "A message that you sent could not be delivered to one or more of its recipients. " +
+      "This is a permanent error. The following address(es) failed:\n\n  sara@example.com\n" +
+      "    SMTP error from remote mail server after RCPT TO:<sara@example.com>:\n" +
+      "    host mx.example [192.0.2.1]: 550 no such mailbox" }).exhibitorId, b.id);
+  /* "<email>: host ... said: 550" form, recipient unknown to patterns above. */
+  assert.strictEqual(C.bounceRecipient({ headers: "",
+    body: "ali@example.com: host mx.example said: 550 5.1.1 User unknown" }, []), "ali@example.com");
+});
+
+ok("Delay notices are NOT bounces; permanent failure still bounces", () => {
+  const { s, a, b } = mailState();
+  /* Google delay format. */
+  const delay = { from: "Mail Delivery Subsystem <mailer-daemon@googlemail.com>",
+    subject: "Delivery Status Notification (Delay)", messageId: "<delay1@google>",
+    contentType: "multipart/report; report-type=delivery-status",
+    body: "Delivery to the following recipient has been delayed:\n\n     ali@example.com\n\n" +
+      "Message will be retried for 2 more day(s). We will keep trying.\n" +
+      "Final-Recipient: rfc822; ali@example.com\nAction: delayed\nStatus: 4.4.7" };
+  assert.strictEqual(C.isDelayNotice(delay), true);
+  assert.strictEqual(C.isBounceMessage(delay), false);
+  assert.strictEqual(C.matchIncoming(s, delay), null);
+  /* DSN Action: delayed + temporary failure, neutral subject. */
+  assert.strictEqual(C.matchIncoming(s, { from: "mailer-daemon@x.example",
+    subject: "Delivery Status Notification",
+    body: "Final-Recipient: rfc822; sara@example.com\nAction: delayed\nStatus: 4.2.0\n" +
+      "Diagnostic-Code: smtp; 452 temporary failure, try again later" }), null);
+  /* Same recipient, later permanent failure (word 'delayed' in quoted text) -> bounce. */
+  assert.deepStrictEqual(C.matchIncoming(s, { from: "mailer-daemon@googlemail.com",
+    subject: "Delivery Status Notification (Failure)", messageId: "<fail1@google>",
+    contentType: "multipart/report; report-type=delivery-status",
+    body: "Delivery to the following recipient failed permanently:\n\n     ali@example.com\n\n" +
+      "Technical details: message was delayed, then failed permanently.\n" +
+      "Final-Recipient: rfc822; ali@example.com\nAction: failed\nStatus: 5.4.7" }),
+    { kind: "bounced", exhibitorId: a.id, via: "dsn-recipient" });
+  assert.ok(b.id); // (b unused beyond state setup)
+});
+
+
+ok("sortEvents: exhibitions A-Z case-insensitive, input not mutated", () => {
+  const evs = [{ id: 3, exhibitionName: "gulfood 2027" }, { id: 1, exhibitionName: "ADIPEC 2026" },
+    { id: 2, exhibitionName: "Big 5 Global" }, { id: 4, exhibitionName: "adipec 2027" }];
+  assert.deepStrictEqual(C.sortEvents(evs).map(e => e.id), [1, 4, 2, 3]);
+  assert.deepStrictEqual(evs.map(e => e.id), [3, 1, 2, 4]);
+});
+
 console.log(`\nAll ${n} tests passed.`);
