@@ -12,6 +12,26 @@ function emptyState(){return {events:[],exhibitors:[],mailLog:[],templates:[],
 /* Fill in settings added in later phases without wiping user choices. */
 function ensureSettings(state){state.settings=Object.assign(emptyState().settings,state.settings||{});
  state.mailLog=state.mailLog||[];state.templates=state.templates||[];return state;}
+/* Remove impossible sync-recorded entries (v1.1.2 fix): IMAP bounce/reply
+   assigned to an exhibitor with no email and no sent mail (empty-address
+   matching bug). Manual/demo entries are never touched. Idempotent.
+   Returns number removed. */
+function cleanupBadMailEntries(state){
+  state.mailLog=state.mailLog||[];state.exhibitors=state.exhibitors||[];
+  const byId={};state.exhibitors.forEach(x=>byId[x.id]=x);
+  const hasSent={};state.mailLog.forEach(m=>{if(m.kind==="sent")hasSent[m.exhibitorId]=true;});
+  const before=state.mailLog.length;
+  state.mailLog=state.mailLog.filter(m=>{
+    if(m.source!=="imap")return true;
+    if(m.kind!=="bounced"&&m.kind!=="replied")return true;
+    const x=byId[m.exhibitorId];
+    if(!x)return true;
+    if(norm(x.email))return true;
+    if(hasSent[m.exhibitorId])return true;
+    return false;
+  });
+  return before-state.mailLog.length;
+}
 function uid(state){return state.nextId++;}
 
 /* ---------- CSV ---------- */
@@ -97,7 +117,7 @@ function mailTicks(state,exhibitorId,now){
   const log=state.mailLog.filter(m=>m.exhibitorId===exhibitorId).slice().sort((a,b)=>new Date(a.at)-new Date(b.at));
   const sent=log.filter(m=>m.kind==="sent").length;
   const bounced=log.filter(m=>m.kind==="bounced").length;
-  const firstReply=log.findIndex(m=>m.kind==="replied"||m.direction==="in");
+  const firstReply=log.findIndex(m=>m.kind==="replied");
   const replied=firstReply>=0;
   const commCount=replied?log.slice(firstReply).filter(m=>m.kind!=="bounced").length:0;
   let followUpDays=null;
@@ -190,7 +210,7 @@ function matchIncoming(state,msg){
   if(incomingId&&state.mailLog.some(m=>normalizeMessageId(m.messageId)===incomingId&&m.direction==="in"))
     return null; /* already recorded by an earlier sync */
   const active=state.exhibitors.filter(x=>!x.deleted);
-  const byEmail=e=>active.find(x=>norm(x.email)===e);
+  const byEmail=e=>e?active.find(x=>norm(x.email)===e):undefined;
   const sentLog=state.mailLog.filter(m=>m.kind==="sent"&&m.messageId);
   const sentById=id=>sentLog.find(m=>normalizeMessageId(m.messageId)===normalizeMessageId(id));
   if(isBounceMessage(msg)){
@@ -261,7 +281,7 @@ function migrateOldBackup(old){
 function isOldBackup(o){return !!(o&&Array.isArray(o.events)&&Array.isArray(o.exhibitors)&&o.exhibitors.some(x=>"exhibitorName" in x||"exhibitionName" in x)&&!o.mailLog);}
 
 const api={EXHIBITOR_STATUSES,EVENT_STATUSES,EXHIBITOR_FIELDS,DEFAULT_MAIL_EMAIL,TEMPLATE_PLACEHOLDERS,
- norm,str,emptyState,ensureSettings,uid,parseCsv,toCsv,guessMapping,mapRecord,
+ norm,str,emptyState,ensureSettings,cleanupBadMailEntries,uid,parseCsv,toCsv,guessMapping,mapRecord,
  findDuplicate,importExhibitors,ensureEventByName,mailTicks,migrateOldBackup,isOldBackup,
  renderTemplate,unknownPlaceholders,isValidEmail,selectRecipients,extractEmail,normalizeMessageId,
  normalizeSubject,isBounceMessage,bounceRecipient,matchIncoming,mergeMailEntries};

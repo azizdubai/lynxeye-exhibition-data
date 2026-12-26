@@ -433,9 +433,9 @@ fn match_incoming(state: &Value, account: &str, m: &Incoming) -> Option<(String,
     let exhibitors: Vec<&Value> = state.get("exhibitors").and_then(|v| v.as_array())
         .map(|a| a.iter().filter(|x| x.get("deleted").and_then(|v| v.as_bool()) != Some(true)).collect())
         .unwrap_or_default();
-    let by_email = |e: &str| exhibitors.iter()
+    let by_email = |e: &str| if e.is_empty() { None } else { exhibitors.iter()
         .find(|x| norm(x.get("email").and_then(|v| v.as_str()).unwrap_or("")) == e)
-        .and_then(|x| x.get("id").and_then(|v| v.as_i64()));
+        .and_then(|x| x.get("id").and_then(|v| v.as_i64())) };
     let sent: Vec<&&Value> = log.iter().filter(|e| {
         e.get("kind").and_then(|v| v.as_str()) == Some("sent")
             && !norm_msg_id(e.get("messageId").and_then(|v| v.as_str()).unwrap_or("")).is_empty()
@@ -445,7 +445,8 @@ fn match_incoming(state: &Value, account: &str, m: &Incoming) -> Option<(String,
         .and_then(|e| e.get("exhibitorId").and_then(|v| v.as_i64()));
     if is_bounce(m) {
         let known: Vec<String> = exhibitors.iter()
-            .map(|x| norm(x.get("email").and_then(|v| v.as_str()).unwrap_or(""))).collect();
+            .map(|x| norm(x.get("email").and_then(|v| v.as_str()).unwrap_or("")))
+            .filter(|e| !e.is_empty()).collect();
         let rcpt = bounce_recipient(m, &known);
         if let Some(id) = by_email(&rcpt) {
             return Some(("bounced".into(), id, "dsn-recipient".into()));

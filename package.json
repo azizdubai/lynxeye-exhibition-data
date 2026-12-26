@@ -1,1 +1,1 @@
-{"devDependencies": {"@tauri-apps/cli": "^2"}, "name": "lynxeye-exhibition-data", "private": true, "scripts": {"preview": "python3 scripts/make_preview.py", "tauri": "tauri", "test": "node tests/core.test.js"}, "version": "1.1.1"}
+{"devDependencies": {"@tauri-apps/cli": "^2"}, "name": "lynxeye-exhibition-data", "private": true, "scripts": {"preview": "python3 scripts/make_preview.py", "tauri": "tauri", "test": "node tests/core.test.js"}, "version": "1.1.2"}

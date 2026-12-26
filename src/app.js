@@ -38,6 +38,8 @@ async function load(){
   if(!loaded){try{const raw=localStorage.getItem(LS_KEY);if(raw){state=JSON.parse(raw);loaded=true;}}catch(e){}}
   if(!loaded&&window.__LYNX_DEMO__){state=sampleState();}
   C.ensureSettings(state);
+  const cleaned=C.cleanupBadMailEntries(state);
+  if(cleaned)setTimeout(()=>toast(`Cleaned ${cleaned} wrongly-assigned mail tick(s) from exhibitors with no email.`),600);
   if(!state.templates.length){state.templates.push({id:C.uid(state),name:"Exhibition invitation",
     subject:"Invitation: {{Exhibition}} — stand proposal for {{Company}}",
     body:"Dear {{ContactPerson}},\n\nWe would like to invite {{Company}} to exhibit at {{Exhibition}}.\nPlease let us know a convenient time to discuss stand options.\n\nBest regards,\nLYNXEYE Projects\nProjects@Lynxeye.ae",

@@ -151,4 +151,46 @@ ok("Merge mail entries: dedupe by Message-ID, ids assigned, Prospect -> Contacte
   assert.strictEqual(C.mergeMailEntries(s, entries).added, 0); // re-sync is idempotent
 });
 
+ok("Unmatched bounce matches nobody, even with empty-email exhibitors present", () => {
+  const s = C.emptyState();
+  const noEmail = { id: C.uid(s), contactPerson: "Chevron Middle East, Africa", company: "Chevron Middle East, Africa", email: "", status: "Prospect", deleted: false };
+  const withEmail = { id: C.uid(s), contactPerson: "Ali A", company: "Acme", email: "ali@example.com", deleted: false };
+  s.exhibitors.push(noEmail, withEmail);
+  /* DSN with no extractable recipient and no quoted original Message-ID. */
+  assert.strictEqual(C.matchIncoming(s, { from: "mailer-daemon@googlemail.com",
+    subject: "Delivery Status Notification (Failure)",
+    contentType: "multipart/report; report-type=delivery-status",
+    body: "Status: 5.1.1\nDiagnostic-Code: smtp; 550 no such user" }), null);
+  /* Reply with empty/unparseable From also matches nobody. */
+  assert.strictEqual(C.matchIncoming(s, { from: "", subject: "Re: Hello" }), null);
+});
+
+ok("Bounce-only log: replied=false, commCount=0 (no green tick)", () => {
+  const s = C.emptyState(); const now = Date.now();
+  const x = { id: C.uid(s), contactPerson: "A", email: "a@example.com", deleted: false }; s.exhibitors.push(x);
+  s.mailLog.push({ id: C.uid(s), exhibitorId: x.id, kind: "sent", direction: "out", at: new Date(now - 86400000).toISOString() });
+  s.mailLog.push({ id: C.uid(s), exhibitorId: x.id, kind: "bounced", direction: "in", at: new Date(now).toISOString() });
+  const t = C.mailTicks(s, x.id, now);
+  assert.deepStrictEqual([t.sent, t.bounced, t.replied, t.commCount], [1, 1, false, 0]);
+});
+
+ok("Cleanup removes sync bounce/reply for no-email + no-sent exhibitor; keeps manual and legitimate", () => {
+  const s = C.emptyState(); const at = new Date().toISOString();
+  const noEmail = { id: C.uid(s), contactPerson: "No Email", company: "Chevron", email: "", deleted: false };
+  const legit = { id: C.uid(s), contactPerson: "Ali", company: "Acme", email: "ali@example.com", deleted: false };
+  const sentNoEmail = { id: C.uid(s), contactPerson: "Sent Before", company: "X", email: "", deleted: false };
+  s.exhibitors.push(noEmail, legit, sentNoEmail);
+  const add = (x, kind, source) => s.mailLog.push({ id: C.uid(s), exhibitorId: x.id, kind,
+    direction: kind === "sent" ? "out" : "in", at, source });
+  add(noEmail, "bounced", "imap"); add(noEmail, "bounced", "imap"); add(noEmail, "replied", "imap"); // wrong: remove 3
+  add(noEmail, "bounced", "manual");        // manual record: keep
+  add(legit, "bounced", "imap");            // has email: keep
+  add(sentNoEmail, "sent", "smtp"); add(sentNoEmail, "bounced", "imap"); // had sent mail: keep
+  assert.strictEqual(C.cleanupBadMailEntries(s), 3);
+  assert.strictEqual(s.mailLog.length, 4);
+  assert.strictEqual(C.cleanupBadMailEntries(s), 0); // idempotent
+  const t = C.mailTicks(s, noEmail.id);
+  assert.deepStrictEqual([t.bounced, t.replied, t.commCount], [1, false, 0]); // only manual bounce remains
+});
+
 console.log(`\nAll ${n} tests passed.`);
